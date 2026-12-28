@@ -1,0 +1,29 @@
+# Binaries & build artifacts
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Generated protobuf code (generated in Docker / CI / Makefile)
+gen/
+
+# Test & coverage output
+*.test
+*.out
+coverage.html
+
+# Environment & secrets
+.env
+.env.local
+
+# Logs
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

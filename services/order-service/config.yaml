@@ -1,0 +1,30 @@
+service:
+  name: order-service
+
+grpc:
+  port: 50051
+
+http:
+  health_port: 8081
+
+log:
+  level: info
+  logstash_addr: ""
+
+postgres:
+  dsn: "host=localhost user=commerce password=commerce_secret dbname=orders_db port=5432 sslmode=disable TimeZone=UTC"
+
+rabbitmq:
+  url: "amqp://guest:guest@localhost:5672/"
+
+catalog:
+  grpc_addr: "localhost:50053"
+
+order:
+  payment_ttl_minutes: 15
+
+outbox:
+  poll_interval_ms: 1000
+
+sweeper:
+  poll_interval_seconds: 30

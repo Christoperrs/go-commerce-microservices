@@ -1,0 +1,15 @@
+service:
+  name: catalog-service
+
+grpc:
+  port: 50053
+
+http:
+  health_port: 8083
+
+log:
+  level: info
+  logstash_addr: ""
+
+postgres:
+  dsn: "host=localhost user=commerce password=commerce_secret dbname=catalog_db port=5432 sslmode=disable TimeZone=UTC"

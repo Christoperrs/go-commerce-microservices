@@ -1,0 +1,30 @@
+service:
+  name: api-gateway
+
+http:
+  port: 8080
+
+log:
+  level: info
+  logstash_addr: ""
+
+redis:
+  addr: "localhost:6379"
+  password: ""
+  db: 0
+  cache_ttl_seconds: 60
+
+ratelimit:
+  requests_per_minute: 60
+
+auth:
+  jwt_secret: "dev-jwt-secret-change-me"
+  jwt_ttl_minutes: 60
+
+webhook:
+  hmac_secret: "dev-webhook-secret-change-me"
+
+grpc:
+  order_service_addr: "localhost:50051"
+  notification_service_addr: "localhost:50052"
+  catalog_service_addr: "localhost:50053"

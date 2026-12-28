@@ -1,0 +1,270 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: commerce-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-commerce}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-commerce_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-orders_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/000_create_dbs.sql:/docker-entrypoint-initdb.d/000_create_dbs.sql:ro
+      - ./migrations/001_init_orders.sql:/docker-entrypoint-initdb.d/001_init_orders.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-commerce} -d ${POSTGRES_DB:-orders_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - commerce-net
+
+  mongodb:
+    image: mongo:7
+    container_name: commerce-mongodb
+    ports:
+      - "${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - commerce-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: commerce-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - commerce-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: commerce-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - commerce-net
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+    container_name: commerce-catalog-service
+    environment:
+      SERVICE_NAME: catalog-service
+      GRPC_PORT: 50053
+      HTTP_HEALTH_PORT: 8083
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_LOGSTASH_ADDR: ${LOG_LOGSTASH_ADDR:-}
+      POSTGRES_DSN: "host=postgres user=${POSTGRES_USER:-commerce} password=${POSTGRES_PASSWORD:-commerce_secret} dbname=${CATALOG_DB:-catalog_db} port=5432 sslmode=disable TimeZone=UTC"
+    ports:
+      - "${CATALOG_SERVICE_GRPC_PORT:-50053}:50053"
+      - "${CATALOG_SERVICE_HEALTH_PORT:-8083}:8083"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - commerce-net
+
+  order-service:
+    build:
+      context: .
+      dockerfile: services/order-service/Dockerfile
+    container_name: commerce-order-service
+    environment:
+      SERVICE_NAME: order-service
+      GRPC_PORT: 50051
+      HTTP_HEALTH_PORT: 8081
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_LOGSTASH_ADDR: ${LOG_LOGSTASH_ADDR:-}
+      POSTGRES_DSN: "host=postgres user=${POSTGRES_USER:-commerce} password=${POSTGRES_PASSWORD:-commerce_secret} dbname=${POSTGRES_DB:-orders_db} port=5432 sslmode=disable TimeZone=UTC"
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672/"
+      CATALOG_GRPC_ADDR: "catalog-service:50053"
+      ORDER_PAYMENT_TTL_MINUTES: 15
+      OUTBOX_POLL_INTERVAL_MS: 1000
+      SWEEPER_POLL_INTERVAL_SECONDS: 30
+    ports:
+      - "${ORDER_SERVICE_GRPC_PORT:-50051}:50051"
+      - "${ORDER_SERVICE_HEALTH_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - commerce-net
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+    container_name: commerce-notification-service
+    environment:
+      SERVICE_NAME: notification-service
+      GRPC_PORT: 50052
+      HTTP_HEALTH_PORT: 8082
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_LOGSTASH_ADDR: ${LOG_LOGSTASH_ADDR:-}
+      MONGODB_URI: "mongodb://mongodb:27017"
+      MONGODB_DATABASE: ${MONGO_DB:-notifications_db}
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672/"
+      WORKER_COUNT: 4
+      WORKER_MAX_RETRIES: 3
+    ports:
+      - "${NOTIFICATION_SERVICE_GRPC_PORT:-50052}:50052"
+      - "${NOTIFICATION_SERVICE_HEALTH_PORT:-8082}:8082"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - commerce-net
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    container_name: commerce-api-gateway
+    environment:
+      SERVICE_NAME: api-gateway
+      HTTP_PORT: 8080
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_LOGSTASH_ADDR: ${LOG_LOGSTASH_ADDR:-}
+      REDIS_ADDR: "redis:6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: 0
+      REDIS_CACHE_TTL_SECONDS: 60
+      RATELIMIT_REQUESTS_PER_MINUTE: 60
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-jwt-secret-change-me}
+      AUTH_JWT_TTL_MINUTES: 60
+      WEBHOOK_HMAC_SECRET: ${WEBHOOK_HMAC_SECRET:-dev-webhook-secret-change-me}
+      GRPC_ORDER_SERVICE_ADDR: "order-service:50051"
+      GRPC_NOTIFICATION_SERVICE_ADDR: "notification-service:50052"
+      GRPC_CATALOG_SERVICE_ADDR: "catalog-service:50053"
+    ports:
+      - "${API_GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - commerce-net
+
+  # Optional ELK Stack (start with: LOG_LOGSTASH_ADDR=logstash:5000 docker compose --profile elk up --build)
+  elasticsearch:
+    profiles: ["elk"]
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: commerce-elasticsearch
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.security.http.ssl.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "${ELASTICSEARCH_PORT:-9200}:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - commerce-net
+
+  logstash:
+    profiles: ["elk"]
+    image: docker.elastic.co/logstash/logstash:8.15.3
+    container_name: commerce-logstash
+    volumes:
+      - ./deploy/elk/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./deploy/elk/logstash/pipeline/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    ports:
+      - "${LOGSTASH_TCP_PORT:-5000}:5000"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - commerce-net
+
+  kibana:
+    profiles: ["elk"]
+    image: docker.elastic.co/kibana/kibana:8.15.3
+    container_name: commerce-kibana
+    environment:
+      ELASTICSEARCH_HOSTS: "http://elasticsearch:9200"
+    ports:
+      - "${KIBANA_PORT:-5601}:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - commerce-net
+
+volumes:
+  postgres_data:
+  mongo_data:
+  redis_data:
+  rabbitmq_data:
+  es_data:
+
+networks:
+  commerce-net:
+    driver: bridge

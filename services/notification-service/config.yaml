@@ -1,0 +1,23 @@
+service:
+  name: notification-service
+
+grpc:
+  port: 50052
+
+http:
+  health_port: 8082
+
+log:
+  level: info
+  logstash_addr: ""
+
+mongodb:
+  uri: "mongodb://localhost:27017"
+  database: "notifications_db"
+
+rabbitmq:
+  url: "amqp://guest:guest@localhost:5672/"
+
+worker:
+  count: 4
+  max_retries: 3
